@@ -299,85 +299,18 @@ def build_torso():
     # 3) Trim the tiny vertical dark shoulder box spike sticking past right shoulder at x>=192, y=12..54
     # Wait: leave smooth dark jacket fabric tucked neatly beneath sleeve_left!
     arr[12:55, 192:, 3] = 0
-    # Round and deepen the waving-side shoulder seat. The jacket is painted over the
-    # sleeve in the rig, so extend this contour as a broad, curved overlap rather than
-    # leaving a rectangular notch where the arm enters the body.
-    alpha = arr[:, :, 3].astype(np.float32)
-    alpha_soft = cv2.GaussianBlur(alpha, (0, 0), 1.3)
-    alpha_round = cv2.erode(alpha.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))).astype(np.float32)
-    joint_zone = np.zeros((h, w), dtype=np.uint8)
-    cv2.ellipse(joint_zone, (28, 54), (27, 34), 0, 0, 360, 255, -1)
-    cv2.ellipse(joint_zone, (187, 54), (20, 27), 0, 0, 360, 255, -1)
-    joint_zone_f = cv2.GaussianBlur(joint_zone.astype(np.float32) / 255.0, (0, 0), 2.6)
-    joint_repair = alpha * 0.30 + alpha_soft * 0.20 + alpha_round * 0.50
-    arr[:, :, 3] = np.clip(alpha * (1.0 - joint_zone_f) + joint_repair * joint_zone_f, 0, 255).astype(np.uint8)
 
-    joint_core = (joint_zone > 0).astype(np.uint8)
-    support = cv2.dilate((arr[:, :, 3] > 80).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
-    add = (support > 0) & (arr[:, :, 3] < 32) & (joint_core > 0)
-    add_mask = np.where(add, 255, 0).astype(np.uint8)
-    if np.any(add):
-        arr = fill_inpaint_rgb(arr, add_mask, radius=7)
-        ramp = cv2.GaussianBlur(add.astype(np.float32), (0, 0), 1.25)
-        arr[:, :, 3] = np.maximum(arr[:, :, 3], np.clip(ramp * 230, 0, 230).astype(np.uint8))
-
-    # Round the jacket's lower hem against the trouser layer; keep the inked hem,
-    # but anti-alias its sharp transparent notches so no cut edge flashes through.
-    hem_alpha = arr[:, :, 3].astype(np.float32)
-    hem_soft = cv2.GaussianBlur(hem_alpha, (0, 0), 1.15)
-    hem_zone = np.zeros((h, w), dtype=np.float32)
-    hem_zone[174:, :] = 1.0
-    hem_zone = cv2.GaussianBlur(hem_zone, (0, 0), 2.0)
-    arr[:, :, 3] = np.clip(hem_alpha * (1.0 - hem_zone * 0.35) + hem_soft * (hem_zone * 0.35), 0, 255).astype(np.uint8)
-
+    # The jacket silhouette stays exactly as painted in the master art. The waving
+    # sleeve emerges from UNDER this contour (see the rig draw order), so any extra
+    # alpha "underlap" built here shows up as a cut, fuzzy border on the shoulder.
     mastered = save_rgba(arr, "torso.png", out_size=(w * 2, h * 2), sharpen=True)
 
-    # Wave-only underlap: expand the actual coat silhouette with a rounded
-    # morphology around the shoulder, so it overlaps the rotating sleeve at every
-    # angle. This follows the jacket contour rather than adding a detached oval.
+    # Wave-only torso: identical artwork, just padded so the rig has room for the
+    # rotating sleeve. No synthetic overlap is added — the coat contour itself is
+    # the seam, exactly as in the original illustration.
     pad_x, pad_y = 30, 20
     wave = np.zeros((h + pad_y, w + pad_x, 4), dtype=np.uint8)
     wave[pad_y:, pad_x:, :] = arr
-    sample = arr[70:130, 20:75]
-    valid = (sample[:, :, 3] > 200) & (sample[:, :, 0] > 30) & (sample[:, :, 0] < 100)
-    coat_rgb = np.median(sample[valid, :3], axis=0).astype(np.uint8) if np.any(valid) else np.array([51, 38, 22], dtype=np.uint8)
-    wave[:, :, :3] = coat_rgb
-    wave[pad_y:, pad_x:, :3] = arr[:, :, :3]
-
-    alpha = wave[:, :, 3].copy()
-    grown = cv2.dilate(alpha, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
-    joint = np.zeros((h + pad_y, w + pad_x), dtype=np.uint8)
-    # Keep the underlap confined to the rounded shoulder cap. The previous broad
-    # mask extended down the coat side and left a small angular flap at the armpit.
-    cv2.ellipse(joint, (pad_x + 20, pad_y + 47), (29, 27), 0, 0, 360, 255, -1)
-    joint_f = cv2.GaussianBlur(joint.astype(np.float32) / 255.0, (0, 0), 3.0)
-    grown_f = alpha.astype(np.float32) + (grown.astype(np.float32) - alpha.astype(np.float32)) * joint_f
-    wave[:, :, 3] = np.clip(grown_f, 0, 255).astype(np.uint8)
-    newly_opaque = grown_f > alpha.astype(np.float32) + 5.0
-    wave[newly_opaque, :3] = coat_rgb
-
-    # The old outer ink line would become an internal dark seam after the cap is
-    # expanded. Blend only that short contour into the jacket fabric; preserve the
-    # lapel and all inner tailoring lines.
-    edge_roi = np.zeros((h + pad_y, w + pad_x), dtype=np.uint8)
-    edge_roi[pad_y + 20:pad_y + 76, pad_x:pad_x + 15] = 255
-    old_outline = (
-        (wave[:, :, 3] > 170)
-        & (wave[:, :, :3].mean(axis=2) < 72)
-        & (joint_f > 0.18)
-        & (edge_roi > 0)
-    )
-    outline_mask = np.where(old_outline, 255, 0).astype(np.uint8)
-    if np.any(outline_mask):
-        wave[:, :, :3] = cv2.inpaint(wave[:, :, :3], outline_mask, 3, cv2.INPAINT_TELEA)
-
-    # Keep the raised-arm shoulder underlap rounded at its upper tip; the arm
-    # remains underneath and all animation transforms/timing stay unchanged.
-    tip = np.zeros((h + pad_y, w + pad_x), dtype=np.uint8)
-    cv2.ellipse(tip, (pad_x + 3, pad_y + 8), (10, 8), 0, 0, 360, 255, -1)
-    tip_f = cv2.GaussianBlur(tip.astype(np.float32) / 255.0, (0, 0), 1.6)
-    wave[:, :, 3] = np.clip(wave[:, :, 3].astype(np.float32) * (1.0 - tip_f), 0, 255).astype(np.uint8)
-
     save_rgba(wave, "torso_wave.png", out_size=((w + pad_x) * 2, (h + pad_y) * 2), sharpen=True)
     return mastered
 
@@ -409,18 +342,10 @@ def build_sleeve_right():
     arr = defringe_white(arr, thresh=170, strength=0.95)
     h, w = arr.shape[:2]
 
-    # Blend out the hard vertical dark seam line separating the shoulder ball-cap from the sleeve
-    # Seam runs roughly along x=112..123, y=54..116 (and curved crease at x=75..85, y=38..68)
-    seam = np.zeros((h, w), dtype=np.uint8)
-    cv2.line(seam, (118, 56), (108, 118), 255, 7)
-    cv2.line(seam, (82, 36), (76, 62), 255, 4)
-    # Only inpaint where pixel is opaque inside sleeve fabric
-    seam = np.where(arr[:, :, 3] > 220, seam, 0).astype(np.uint8)
-    arr = fill_inpaint_rgb(arr, seam, radius=6)
-    # Extra gentle smoothing along the seam line for seamless jacket cloth flow
-    sm_f = cv2.GaussianBlur((seam > 0).astype(np.float32), (0, 0), 3.0)[:, :, None]
-    blurred = cv2.GaussianBlur(arr[:, :, :3], (0, 0), 3.5)
-    arr[:, :, :3] = np.clip(arr[:, :, :3] * (1 - sm_f) + blurred * sm_f, 0, 255).astype(np.uint8)
+    # The shoulder ball-cap and sleeve body stay exactly as drawn in the master art:
+    # the soft crease between them is part of the authentic illustration and reads as
+    # natural cloth volume. Any painted "repair" along it turns into a hard seam line
+    # once the arm rotates (it sits right at the coat edge in the rig), so it is kept.
 
     # Smooth out the tiny orange fur sliver on the outer side of the top-left cuff edge (x<22, y=10..42)
     cuff_fix = np.zeros((h, w), dtype=bool)
