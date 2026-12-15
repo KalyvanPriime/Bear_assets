@@ -31,8 +31,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-ORIG_DIR = "/home/user/diag/orig_mascot"
-OUT_DIR = "/home/user/repo/mobile/assets/mascot"
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+ORIG_DIR = os.path.join(ROOT_DIR, "diag", "orig_mascot")
+OUT_DIR = os.path.join(ROOT_DIR, "assets", "mascot")
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
@@ -240,7 +241,24 @@ def build_head_base():
     # Make sure bottom edge right at y=258..264 doesn't show flat clipping: fill subtle chin curve
     # Smooth bottom outer rim gently (keep authentic curve, NO sawtooth bridge lines on top!)
     # Check subtle top-arc notch pixels only with anti-aliased soft dark brown blend if needed
-    # Actually the authentic head_base contour sits flush behind the circular ears cleanly!
+    # The lower-left cheek outline meets the raised sleeve in greeting/joy. Soften
+    # just the short ink segment at that contact (source x≈33,y≈222) while keeping
+    # the cheek alpha intact; this removes the sharp black angle without cutting a
+    # notch into the face silhouette.
+    join_roi = np.zeros((h, w), dtype=np.uint8)
+    join_roi[209:230, 24:42] = 255
+    join_ink = (
+        (arr[:, :, 3] > 100)
+        & (arr[:, :, :3].mean(axis=2) < 105)
+        & (join_roi > 0)
+    )
+    join_mask = np.where(join_ink, 255, 0).astype(np.uint8)
+    if np.any(join_mask):
+        arr = fill_inpaint_rgb(arr, join_mask, radius=6)
+        join_soft = cv2.GaussianBlur((join_mask > 0).astype(np.float32), (0, 0), 2.0)[:, :, None]
+        join_blur = cv2.GaussianBlur(arr[:, :, :3], (0, 0), 2.5)
+        arr[:, :, :3] = np.clip(arr[:, :, :3] * (1.0 - join_soft * 0.8) + join_blur * (join_soft * 0.8), 0, 255).astype(np.uint8)
+
     return save_rgba(arr, "head_base.png", out_size=(w * 2, h * 2), sharpen=True)
 
 
@@ -281,13 +299,87 @@ def build_torso():
     # 3) Trim the tiny vertical dark shoulder box spike sticking past right shoulder at x>=192, y=12..54
     # Wait: leave smooth dark jacket fabric tucked neatly beneath sleeve_left!
     arr[12:55, 192:, 3] = 0
-    # Smoothly round the right outer shoulder top corner (x=185..192, y=12..26)
-    for y in range(12, 26):
-        for x in range(184, 192):
-            if (x - 183) + (25 - y) > 10:
-                arr[y, x, 3] = 0
+    # Round and deepen the waving-side shoulder seat. The jacket is painted over the
+    # sleeve in the rig, so extend this contour as a broad, curved overlap rather than
+    # leaving a rectangular notch where the arm enters the body.
+    alpha = arr[:, :, 3].astype(np.float32)
+    alpha_soft = cv2.GaussianBlur(alpha, (0, 0), 1.3)
+    alpha_round = cv2.erode(alpha.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))).astype(np.float32)
+    joint_zone = np.zeros((h, w), dtype=np.uint8)
+    cv2.ellipse(joint_zone, (28, 54), (27, 34), 0, 0, 360, 255, -1)
+    cv2.ellipse(joint_zone, (187, 54), (20, 27), 0, 0, 360, 255, -1)
+    joint_zone_f = cv2.GaussianBlur(joint_zone.astype(np.float32) / 255.0, (0, 0), 2.6)
+    joint_repair = alpha * 0.30 + alpha_soft * 0.20 + alpha_round * 0.50
+    arr[:, :, 3] = np.clip(alpha * (1.0 - joint_zone_f) + joint_repair * joint_zone_f, 0, 255).astype(np.uint8)
 
-    return save_rgba(arr, "torso.png", out_size=(w * 2, h * 2), sharpen=True)
+    joint_core = (joint_zone > 0).astype(np.uint8)
+    support = cv2.dilate((arr[:, :, 3] > 80).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
+    add = (support > 0) & (arr[:, :, 3] < 32) & (joint_core > 0)
+    add_mask = np.where(add, 255, 0).astype(np.uint8)
+    if np.any(add):
+        arr = fill_inpaint_rgb(arr, add_mask, radius=7)
+        ramp = cv2.GaussianBlur(add.astype(np.float32), (0, 0), 1.25)
+        arr[:, :, 3] = np.maximum(arr[:, :, 3], np.clip(ramp * 230, 0, 230).astype(np.uint8))
+
+    # Round the jacket's lower hem against the trouser layer; keep the inked hem,
+    # but anti-alias its sharp transparent notches so no cut edge flashes through.
+    hem_alpha = arr[:, :, 3].astype(np.float32)
+    hem_soft = cv2.GaussianBlur(hem_alpha, (0, 0), 1.15)
+    hem_zone = np.zeros((h, w), dtype=np.float32)
+    hem_zone[174:, :] = 1.0
+    hem_zone = cv2.GaussianBlur(hem_zone, (0, 0), 2.0)
+    arr[:, :, 3] = np.clip(hem_alpha * (1.0 - hem_zone * 0.35) + hem_soft * (hem_zone * 0.35), 0, 255).astype(np.uint8)
+
+    mastered = save_rgba(arr, "torso.png", out_size=(w * 2, h * 2), sharpen=True)
+
+    # Wave-only underlap: expand the actual coat silhouette with a rounded
+    # morphology around the shoulder, so it overlaps the rotating sleeve at every
+    # angle. This follows the jacket contour rather than adding a detached oval.
+    pad_x, pad_y = 30, 20
+    wave = np.zeros((h + pad_y, w + pad_x, 4), dtype=np.uint8)
+    wave[pad_y:, pad_x:, :] = arr
+    sample = arr[70:130, 20:75]
+    valid = (sample[:, :, 3] > 200) & (sample[:, :, 0] > 30) & (sample[:, :, 0] < 100)
+    coat_rgb = np.median(sample[valid, :3], axis=0).astype(np.uint8) if np.any(valid) else np.array([51, 38, 22], dtype=np.uint8)
+    wave[:, :, :3] = coat_rgb
+    wave[pad_y:, pad_x:, :3] = arr[:, :, :3]
+
+    alpha = wave[:, :, 3].copy()
+    grown = cv2.dilate(alpha, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+    joint = np.zeros((h + pad_y, w + pad_x), dtype=np.uint8)
+    # Keep the underlap confined to the rounded shoulder cap. The previous broad
+    # mask extended down the coat side and left a small angular flap at the armpit.
+    cv2.ellipse(joint, (pad_x + 20, pad_y + 47), (29, 27), 0, 0, 360, 255, -1)
+    joint_f = cv2.GaussianBlur(joint.astype(np.float32) / 255.0, (0, 0), 3.0)
+    grown_f = alpha.astype(np.float32) + (grown.astype(np.float32) - alpha.astype(np.float32)) * joint_f
+    wave[:, :, 3] = np.clip(grown_f, 0, 255).astype(np.uint8)
+    newly_opaque = grown_f > alpha.astype(np.float32) + 5.0
+    wave[newly_opaque, :3] = coat_rgb
+
+    # The old outer ink line would become an internal dark seam after the cap is
+    # expanded. Blend only that short contour into the jacket fabric; preserve the
+    # lapel and all inner tailoring lines.
+    edge_roi = np.zeros((h + pad_y, w + pad_x), dtype=np.uint8)
+    edge_roi[pad_y + 20:pad_y + 76, pad_x:pad_x + 15] = 255
+    old_outline = (
+        (wave[:, :, 3] > 170)
+        & (wave[:, :, :3].mean(axis=2) < 72)
+        & (joint_f > 0.18)
+        & (edge_roi > 0)
+    )
+    outline_mask = np.where(old_outline, 255, 0).astype(np.uint8)
+    if np.any(outline_mask):
+        wave[:, :, :3] = cv2.inpaint(wave[:, :, :3], outline_mask, 3, cv2.INPAINT_TELEA)
+
+    # Keep the raised-arm shoulder underlap rounded at its upper tip; the arm
+    # remains underneath and all animation transforms/timing stay unchanged.
+    tip = np.zeros((h + pad_y, w + pad_x), dtype=np.uint8)
+    cv2.ellipse(tip, (pad_x + 3, pad_y + 8), (10, 8), 0, 0, 360, 255, -1)
+    tip_f = cv2.GaussianBlur(tip.astype(np.float32) / 255.0, (0, 0), 1.6)
+    wave[:, :, 3] = np.clip(wave[:, :, 3].astype(np.float32) * (1.0 - tip_f), 0, 255).astype(np.uint8)
+
+    save_rgba(wave, "torso_wave.png", out_size=((w + pad_x) * 2, (h + pad_y) * 2), sharpen=True)
+    return mastered
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +389,15 @@ def build_legs():
     arr = load_rgba("legs.png")
     arr = defringe_white(arr, thresh=165, strength=0.95)
     h, w = arr.shape[:2]
+    # Remove the isolated top waistband/cut stroke without punching transparency
+    # into the trousers. The jacket overlays this zone; retain opaque fabric beneath
+    # it so no background-colored pinholes can appear at the hem.
+    dark = arr[:, :, :3].mean(axis=2) < 72
+    top_band = np.zeros((h, w), dtype=bool)
+    top_band[:24, 16:190] = True
+    seam = np.where(dark & top_band & (arr[:, :, 3] > 80), 255, 0).astype(np.uint8)
+    if np.any(seam):
+        arr = fill_inpaint_rgb(arr, seam, radius=6)
     return save_rgba(arr, "legs.png", out_size=(w * 2, h * 2), sharpen=True)
 
 
@@ -339,10 +440,9 @@ def build_paw_right():
     arr = defringe_white(arr, thresh=165, strength=0.95)
     h, w = arr.shape[:2]
 
-    # Erase the tiny stray black spike sticking out on the right side around x=81..87, y=38..49
+    # Remove the tiny stray black spike on the outer paw contour.
     arr[38:49, 81:, 3] = 0
-    # Smoothly refine the tucked bottom-right wrist fur plug so rotating ±18° never reveals a gap or seam
-    # Ensure the plug's inner curve matches warm bear fur #8F4716 (zero outline flash on hidden tip)
+
     return save_rgba(arr, "paw_right.png", out_size=(w * 2, h * 2), sharpen=True)
 
 
@@ -374,18 +474,10 @@ def build_sleeve_down(fname, mirror=False):
     blurred = cv2.GaussianBlur(arr[:, :, :3], (0, 0), 3.0)
     arr[:, :, :3] = np.clip(arr[:, :, :3] * (1 - sm_f) + blurred * sm_f, 0, 255).astype(np.uint8)
 
-    # 3) Clean slight transparent holes inside the cream shirt cuff at bottom (y=124..148)
-    #    Use 4× supersampled smooth curved line (no stairstep!) for bottom dark cuff hem!
-    S = 4
-    hem_ov = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(hem_ov)
-    hd.line((44 * S, 144 * S, 96 * S, 128 * S), fill=(26, 14, 5, 255), width=int(3.2 * S))
-    hd.ellipse((42.5 * S, 142.5 * S, 45.5 * S, 145.5 * S), fill=(26, 14, 5, 255))
-    hd.ellipse((94.5 * S, 126.5 * S, 97.5 * S, 129.5 * S), fill=(26, 14, 5, 255))
-    hem_sm = hem_ov.resize((w, h), Image.LANCZOS)
-    img = Image.fromarray(arr, "RGBA")
-    img.alpha_composite(hem_sm)
-    arr = np.array(img)
+    # 3) Keep the source cuff contour intact. The old straight-line redraw crossed the
+    #    curved sleeve edge and read as a separate cut/seam when the arm rotated.
+    #    Transparent pinholes are handled by the source alpha + premultiplied 2× resize;
+    #    do not paint a second, mismatched cuff line over it.
 
     if mirror:
         arr = np.ascontiguousarray(arr[:, ::-1, :])
@@ -397,53 +489,26 @@ def build_paw_down(fname, mirror=False):
     arr = defringe_white(arr, thresh=165, strength=0.95)
     h, w = arr.shape[:2]
 
-    # 1) Erase the stray black dot sticking out far right (x>=60, y=42..55)!
+    # Keep the original hand silhouette and fur shading. Remove only the extracted
+    # white cuff arc and its dark inner cut line; the sleeve supplies the single real
+    # cuff in the assembled rig, so a second flat wrist cap must not remain visible.
     arr[42:56, 60:, 3] = 0
-    # 2) Cleanly keep the authentic lower paw (y>=18) intact, and rebuild ONLY the top tucked wrist
-    #    plug (y=0..24) as a silky 4× supersampled smooth brown wrist curve (NO stairstep, NO white arc!)
-    #    that tucks cleanly UP inside the sleeve cuff even at ±14° wrist swing!
-    arr[0:14, 0:11, 3] = 0
-    # First erase the floating white band + harsh dark arc above y=23 across width
-    arr[:23, :, 3] = 0
-    # Wait: keep the right thumb outer edge (x>=42, y>=18) untouched!
-    orig = load_rgba("paw_left.png")
-    orig_keep = orig.copy()
-    orig_keep[:21, :, 3] = 0
-    orig_keep[42:56, 60:, 3] = 0
-    # Keep thumb outer brown right curve from y=16..22, x=40..58 if not white
-    for y in range(15, 22):
-        for x in range(40, 58):
-            if orig[y, x, 3] > 180 and orig[y, x, 0] > 90 and orig[y, x, 2] < 55:
-                orig_keep[y, x] = orig[y, x]
+    alpha = (arr[:, :, 3] > 80).astype(np.uint8)
+    lum = arr[:, :, :3].mean(axis=2)
+    top_roi = np.zeros((h, w), dtype=bool)
+    top_roi[:22, 7:60] = True
+    white_arc = top_roi & (alpha > 0) & (arr[:, :, 0] > 170) & (arr[:, :, 1] > 125) & (arr[:, :, 2] > 75)
+    dark_arc = top_roi & (alpha > 0) & (lum < 64)
+    repair = np.where(white_arc | dark_arc, 255, 0).astype(np.uint8)
+    arr = fill_inpaint_rgb(arr, repair, radius=6)
 
-    # Draw smooth tucked wrist plug underneath the paw in 4× supersampled brown fur (#8C4615)
-    # Narrowed snugly to x=11..47 with matching dark-brown side outline so ZERO naked fur sticks out!
-    S = 4
-    plug = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(plug)
-    pd.rounded_rectangle((11 * S, 6 * S, 46 * S, 36 * S), radius=12 * S,
-                         fill=(138, 69, 20, 255), outline=(31, 12, 2, 255), width=int(2.6 * S))
-    plug_sm = plug.resize((w, h), Image.LANCZOS)
-    # Composite paw ON TOP of tucked wrist plug!
-    out_img = plug_sm.copy()
-    out_img.alpha_composite(Image.fromarray(orig_keep, "RGBA"))
-    arr = np.array(out_img)
-    # Clean any remaining bright white pixels on the upper rim of orig_keep (y=19..24)
-    wh = np.zeros((h, w), dtype=bool)
-    wh[18:25, :] = (arr[18:25, :, 3] > 30) & (arr[18:25, :, 0] > 155) & (arr[18:25, :, 2] > 100)
-    arr[wh, :3] = [138, 69, 20]
-    arr[:24, :9, 3] = 0
-    # Smooth color transition between plug and top of paw knuckles (avoid hard line)
-    seam_m = np.zeros((h, w), dtype=np.float32)
-    seam_m[18:28, 14:43] = 1.0
-    seam_m = cv2.GaussianBlur(seam_m, (0, 0), 2.2)[:, :, None]
-    blurred = cv2.GaussianBlur(arr[:, :, :3], (0, 0), 2.0)
-    arr[:, :, :3] = np.where(arr[:, :, 3:4] > 200,
-                             np.clip(arr[:, :, :3] * (1 - seam_m * 0.65) + blurred * (seam_m * 0.65), 0, 255),
-                             arr[:, :, :3]).astype(np.uint8)
-    arr[:26, :8, 3] = 0
-    arr[:26, 48:, 3] = np.where(arr[:26, 48:, 0] > 150, 0, arr[:26, 48:, 3])
-    # Clean final dark outer contour around thumb curve at y=19..25, x=46..56
+    # Feather the repaired fur color into the natural wrist shading, but preserve
+    # the authentic alpha contour so the hand flows under the sleeve instead of
+    # ending in a flat, separately painted ellipse.
+    blend = cv2.GaussianBlur((repair > 0).astype(np.float32), (0, 0), 1.6)[:, :, None]
+    soft_rgb = cv2.GaussianBlur(arr[:, :, :3], (0, 0), 1.8)
+    arr[:, :, :3] = np.clip(arr[:, :, :3] * (1.0 - blend * 0.42) + soft_rgb * (blend * 0.42), 0, 255).astype(np.uint8)
+
     if mirror:
         arr = np.ascontiguousarray(arr[:, ::-1, :])
     return save_rgba(arr, fname, out_size=(w * 2, h * 2), sharpen=True)
@@ -474,6 +539,54 @@ def build_arm_strict():
     hand[grey_ring, 2] = 8
     arr[10:76, 15:52] = np.clip(hand, 0, 255).astype(np.uint8)
 
+    # Reshape the index as part of the original hand silhouette, not as a separate
+    # pasted cutout: shorten it modestly, refine the shaft width, and smoothly
+    # return to the full palm-side width at the knuckle.
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    center = 37.0
+    map_x = xx.copy()
+    map_y = yy.copy()
+
+    # Smoothly shape a short, plump index digit as part of the source paw. Wide
+    # horizontal easing avoids the vertical seams caused by abrupt mask edges.
+    left_u = np.clip((xx - 22.0) / 6.0, 0.0, 1.0)
+    right_u = np.clip((52.0 - xx) / 6.0, 0.0, 1.0)
+    x_weight = (left_u * left_u * (3.0 - 2.0 * left_u)) * (right_u * right_u * (3.0 - 2.0 * right_u))
+
+    # Shorten the digit by about one fifth; its rounded tip moves from y≈3 to y≈11,
+    # while the lower knuckle eases back into the palm without a separate overlay.
+    new_top, old_top, join_y = 18.0, 3.0, 52.0
+    shortened_y = np.where(yy < new_top, yy - (new_top - old_top), old_top + (yy - new_top) * ((join_y - old_top) / (join_y - new_top)))
+    y_fade = np.clip((join_y - yy) / 12.0, 0.0, 1.0)
+    y_weight = y_fade * y_fade * (3.0 - 2.0 * y_fade)
+    weight = x_weight * y_weight
+    map_y = yy + weight * (shortened_y - yy)
+
+    # Slim the shaft by roughly 14%, tapering back into the knuckle so the paw
+    # remains one continuous silhouette rather than a narrow pasted-on spike.
+    width_scale = 1.0 - 0.20 * y_weight
+    broadened_x = center + (xx - center) / width_scale
+    map_x = xx + weight * (broadened_x - xx)
+
+    alpha_f = arr[:, :, 3:4].astype(np.float32) / 255.0
+    premul = arr[:, :, :3].astype(np.float32) * alpha_f
+    warped_premul = cv2.remap(premul, map_x.astype(np.float32), map_y.astype(np.float32), cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    warped_alpha = cv2.remap(arr[:, :, 3].astype(np.float32), map_x.astype(np.float32), map_y.astype(np.float32), cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    safe_alpha = np.maximum(warped_alpha[:, :, None] / 255.0, 1e-4)
+    warped_rgb = np.where(warped_alpha[:, :, None] > 0.5, warped_premul / safe_alpha, 0)
+    arr[:, :, :3] = np.clip(warped_rgb, 0, 255).astype(np.uint8)
+    arr[:, :, 3] = np.clip(warped_alpha, 0, 255).astype(np.uint8)
+
+    # Remove the short internal ink segment at the index knuckle. Keeping the
+    # outer outline but opening this crease lets the raised digit flow into the
+    # palm as one paw silhouette rather than reading as a finger pasted on top.
+    crease = np.zeros((h, w), dtype=np.uint8)
+    crease[47:51, 33:43] = 255
+    dark_crease = (arr[:, :, 3] > 180) & (arr[:, :, :3].mean(axis=2) < 62) & (crease > 0)
+    crease_mask = np.where(dark_crease, 255, 0).astype(np.uint8)
+    if np.any(crease_mask):
+        arr = fill_inpaint_rgb(arr, crease_mask, radius=3)
+
     return save_rgba(arr, "arm_right_strict.png", out_size=(w * 2, h * 2), sharpen=True)
 
 
@@ -499,10 +612,22 @@ def build_arm_think():
     # Keep upper-arm sleeve behind torso, fade away the hand so it doesn't double-render behind chin
     # Cut cleanly above y=58 (only dark sleeve backing stays under torso)
     under[:56, :, 3] = 0
-    # Also extend dark chocolate shoulder backing to the right up to x=96 so it seats deep under torso
+    # Extend the chocolate shoulder backing deeply beneath the torso. Draw a softly
+    # rounded, supersampled contour (rather than a sharp polygon) so any edge exposed
+    # during the tap gesture still reads as a continuous sleeve, not a cut-off patch.
+    S = 4
+    patch = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
+    patch_draw = ImageDraw.Draw(patch)
+    patch_points = [
+        (22, 126), (16, 119), (12, 108), (11, 97), (14, 86), (20, 76),
+        (28, 68), (38, 64), (49, 64), (60, 67), (70, 71), (77, 79),
+        (81, 91), (82, 103), (79, 113), (72, 120), (62, 125), (48, 129),
+        (34, 130),
+    ]
+    patch_draw.polygon([(x * S, y * S) for x, y in patch_points], fill=(45, 32, 18, 255))
+    patch = patch.resize((w, h), Image.Resampling.LANCZOS)
     under_img = Image.fromarray(under, "RGBA")
-    ud = ImageDraw.Draw(under_img)
-    ud.polygon([(22, 126), (14, 96), (26, 62), (76, 68), (82, 108), (44, 126)], fill=(45, 32, 18, 255))
+    under_img.alpha_composite(patch)
     under = np.array(under_img)
     # Wait: keep original crisp outer-left sleeve contour on top of the extension!
     orig_mask = (arr[:, :, 3] > 200)
@@ -644,9 +769,11 @@ def main():
     build_sleeve_right()
     build_paw_right()
     build_sleeve_down("sleeve_left.png", mirror=False)
-    build_paw_down("paw_left.png", mirror=False)
+    # These are anatomical left/right hand poses: mirror the source for the bear's
+    # screen-right hand so the thumb faces inward toward the torso, not away from it.
+    build_paw_down("paw_left.png", mirror=True)
     build_sleeve_down("sleeve_right_down.png", mirror=True)
-    build_paw_down("paw_right_down.png", mirror=True)
+    build_paw_down("paw_right_down.png", mirror=False)
     build_arm_strict()
     build_arm_think()
     build_eyes_and_face()

@@ -3,9 +3,10 @@ import json
 import os
 import re
 
-ASSETS_DIR = "/home/user/repo/mobile/assets/mascot"
-REF_PATH = "/home/user/uploads/Мишка 2.jpg"
-OUT_HTML = "/home/user/lexbear_showcase.html"
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+ASSETS_DIR = os.path.join(ROOT_DIR, "assets", "mascot")
+REF_PATH = os.path.join(ROOT_DIR, "uploads", "Мишка 2.jpg")
+OUT_HTML = os.path.join(ROOT_DIR, "lexbear_showcase.html")
 
 def camel(snake):
     parts = snake.split("_")
@@ -483,8 +484,9 @@ const JOINTS = {{
 }};
 
 const PARTS = {{
-  legs: {{ x: 241, y: 678, w: 317, h: 240, px: 160, py: 215 }},
+  legs: {{ x: 241, y: 660, w: 317, h: 258, px: 160, py: 233 }},
   torso: {{ x: 232, y: 417, w: 329, h: 320, px: 169, py: 286 }},
+  torsoWave: {{ x: 186, y: 386, w: 375, h: 351, px: 215, py: 317 }},
   headBase: {{ x: 174, y: 74, w: 469, h: 417, px: 231, py: 375 }},
   earLeft: {{ x: 191, y: 34, w: 156, h: 155, px: 92, py: 95 }},
   earRight: {{ x: 495, y: 63, w: 159, h: 157, px: 62, py: 88 }},
@@ -504,7 +506,7 @@ const PARTS = {{
   sleeveRight: {{ x: 90, y: 368, w: 233, h: 196, px: 181, py: 131 }},
   pawRight: {{ x: 38, y: 306, w: 134, h: 141, px: 97, py: 103 }},
   sleeveLeft: {{ x: 483, y: 452, w: 162, h: 232, px: 48, py: 55 }},
-  pawLeft: {{ x: 546, y: 636, w: 103, h: 114, px: 55, py: 23 }},
+  pawLeft: {{ x: 537, y: 630, w: 103, h: 114, px: 64, py: 29 }},
   sleeveRightDown: {{ x: 162, y: 452, w: 162, h: 232, px: 107, py: 55 }},
   pawRightDown: {{ x: 158, y: 636, w: 103, h: 114, px: 41, py: 23 }},
   armRightThink: {{ x: 204, y: 405, w: 183, h: 211, px: 67, py: 94 }},
@@ -596,7 +598,7 @@ function createMascotInstance(mountEl, isHero) {{
   const pawL = mkImg("pawLeft", PARTS.pawLeft, armL);
   mkImg("sleeveLeft", PARTS.sleeveLeft, armL);
 
-  // Right wave arm
+  // Right wave arm; its shared shoulder bridge is layered over the torso below.
   const armRW = mkEl("div", {{ position: "absolute", left: 0, top: 0, width: RIG_W + "px", height: RIG_H + "px", transformOrigin: JOINTS.shoulderR.x + "px " + JOINTS.shoulderR.y + "px" }}, upperBody);
   const pawRW = mkImg("pawRight", PARTS.pawRight, armRW);
   mkImg("sleeveRight", PARTS.sleeveRight, armRW);
@@ -612,8 +614,9 @@ function createMascotInstance(mountEl, isHero) {{
   // Think back sleeve (under torso!)
   const armThinkBack = mkImg("armRightThink", PARTS.armRightThink, upperBody);
 
-  // Torso + Russian tricolor pin glint
-  mkImg("torso", PARTS.torso, upperBody);
+  const torsoBase = mkImg("torso", PARTS.torso, upperBody);
+  const torsoWave = mkImg("torsoWave", PARTS.torsoWave, upperBody);
+  torsoWave.style.opacity = "0";
   const pinClip = mkEl("div", {{
     position: "absolute", left: "470px", top: "525px", width: "32px", height: "26px",
     borderRadius: "2.5px", overflow: "hidden", transform: "rotate(10deg)", pointerEvents: "none",
@@ -635,7 +638,6 @@ function createMascotInstance(mountEl, isHero) {{
     position: "absolute", left: 0, top: 0, width: RIG_W + "px", height: RIG_H + "px",
     transformOrigin: JOINTS.neck.x + "px " + JOINTS.neck.y + "px",
   }}, upperBody);
-
   const earL = mkImg("earLeft", PARTS.earLeft, head);
   const earR = mkImg("earRight", PARTS.earRight, head);
   mkImg("headBase", PARTS.headBase, head);
@@ -904,8 +906,8 @@ function createMascotInstance(mountEl, isHero) {{
         tg.headNodY = reduced ? 3 : 1.9 + 2.9 * cy;
         tg.earLDeg = reduced ? -13 : -13.5 - 2 * cy;
         tg.earRDeg = reduced ? 13 : 13.5 + 2 * cy;
-        armRDD = reduced ? -4 : -4.8 - 1.7 * cy; pawRDD = -5.5;
-        tg.armLDeg = reduced ? 4 : 4.8 + 1.7 * cy; tg.pawLDeg = 5.5;
+        armRDD = reduced ? -4 : -4.8 - 1.7 * cy; pawRDD = -1.5;
+        tg.armLDeg = reduced ? 4 : 4.8 + 1.7 * cy; tg.pawLDeg = 1.5;
         tg.pupilX = reduced ? 0 : 1.4 * Math.sin(2 * Math.PI * t / 4400);
         tg.pupilY = reduced ? 3 : 3.2 + 2.0 * Math.sin(2 * Math.PI * t / 4400);
         tg.pupilScale = 1.06; tg.catch2 = 0.94; tg.tear = 0.92;
@@ -948,6 +950,7 @@ function createMascotInstance(mountEl, isHero) {{
       armL.style.transform = `rotate(${{cur.armLDeg}}deg)`;
       pawL.style.transform = `rotate(${{cur.pawLDeg}}deg)`;
       armRW.style.opacity = cur.showW; armRW.style.transform = `rotate(${{armRD}}deg)`; pawRW.style.transform = `rotate(${{pawRD}}deg)`;
+      torsoBase.style.opacity = String(1 - cur.showW); torsoWave.style.opacity = String(cur.showW);
       armRDownDiv.style.opacity = cur.showD; armRDownDiv.style.transform = `rotate(${{armRDD}}deg)`; pawRDownImg.style.transform = `rotate(${{pawRDD}}deg)`;
       armStrict.style.opacity = cur.showS; armStrict.style.transform = `rotate(${{armStD}}deg)`;
       armThinkBack.style.opacity = cur.showT; armThinkBack.style.transform = `translateY(${{armThY}}px) rotate(${{armThD}}deg)`;
