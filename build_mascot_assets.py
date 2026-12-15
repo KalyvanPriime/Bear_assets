@@ -357,7 +357,83 @@ def build_sleeve_right():
     )
     arr[cuff_fix, :3] = [31, 18, 8]
 
+    # Round the sharp armpit corner. The lower hem of the sleeve runs diagonally
+    # and ends in an acute tooth that sticks out beyond the coat edge while the arm
+    # waves, reading as a cut "corner" in the armpit. Replace that tooth with a
+    # smooth concave fillet that blends the hem into the round shoulder-ball bottom,
+    # so the silhouette sweeps under the jacket instead of poking out.
+    arr = round_sleeve_armpit(arr)
+
     return save_rgba(arr, "sleeve_right.png", out_size=(w * 2, h * 2), sharpen=True)
+
+
+def round_sleeve_armpit(arr):
+    """Smooth the sleeve's lower hem into its shoulder-ball (1x source coordinates)."""
+    arr = arr.copy()
+    h, w = arr.shape[:2]
+    rgb = arr[:, :, :3].astype(np.float32)
+    a = arr[:, :, 3].astype(np.float32)
+
+    # Geometry fitted on the master art:
+    #   hem edge  y = M_ * x + C_            (x in 60..100)
+    #   shoulder ball  center (CX_, CY_), radius R_BALL
+    M_, C_ = 0.4936, 70.247
+    CX_, CY_, R_BALL = 117.43, 86.48, 29.01
+    A, B = 96.0, 128.0
+    yA = M_ * A + C_
+    yB = CY_ + math.sqrt(R_BALL * R_BALL - (B - CX_) ** 2)
+    mB = -(B - CX_) / math.sqrt(R_BALL * R_BALL - (B - CX_) ** 2)
+
+    def hem_curve(x):
+        if x <= A:
+            return M_ * x + C_
+        if x >= B:
+            return None
+        t = (x - A) / (B - A)
+        return (
+            (2 * t ** 3 - 3 * t ** 2 + 1) * yA
+            + (t ** 3 - 2 * t ** 2 + t) * (B - A) * M_
+            + (-2 * t ** 3 + 3 * t ** 2) * yB
+            + (t ** 3 - t ** 2) * (B - A) * mB
+        )
+
+    out_a = a.copy()
+    out_rgb = rgb.copy()
+    ink_hem = np.array([15, 9, 2], np.float32)
+    ink_ball = np.array([33, 17, 4], np.float32)
+
+    for x in range(int(A) - 1, int(B) + 1):
+        yc = hem_curve(float(x))
+        if yc is None:
+            continue
+        ys = np.where(a[:, x] > 128)[0]
+        ob = int(ys.max()) if len(ys) else 0
+        y0 = max(0, ob - 9)
+        y1 = max(y0 + 1, ob - 4)
+        cloth = np.median(rgb[y0:y1, x], axis=0)
+        tt = np.clip((x - 100.0) / 16.0, 0.0, 1.0)
+        ink = ink_hem * (1 - tt) + ink_ball * tt
+        ystart = ob - 4 if ob > 0 else 108
+        for y in range(ystart, min(h, int(math.ceil(yc)) + 8)):
+            cov = float(np.clip(yc - y + 0.5, 0.0, 1.0))
+            if cov <= 0.0:
+                # Clear the old sharp tooth (and anything below the new hem line).
+                out_a[y, x] = 0.0
+                continue
+            dist_edge = yc - y
+            if dist_edge <= 1.25:
+                col = ink
+            elif dist_edge <= 2.2:
+                wgt = (2.2 - dist_edge) / 0.95
+                col = ink * wgt + cloth * (1 - wgt)
+            else:
+                col = cloth * (1.0 - 0.03 * max(0.0, (yc - y - 2.2)))
+            out_rgb[y, x] = col
+            out_a[y, x] = cov * 255.0 if cov < 1.0 else 255.0
+
+    arr[:, :, :3] = np.clip(out_rgb, 0, 255).astype(np.uint8)
+    arr[:, :, 3] = np.clip(out_a, 0, 255).astype(np.uint8)
+    return arr
 
 
 def build_paw_right():
