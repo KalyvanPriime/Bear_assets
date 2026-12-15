@@ -1,13 +1,15 @@
 import math, os, re
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-OUT_ASSETS = "/home/user/repo/mobile/assets/mascot"
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT_ASSETS = os.path.join(ROOT_DIR, "assets", "mascot")
 S = 0.36  # 252×346 internal render -> crisp 204×280 GIF panel, 40× faster!
 RIG_W, RIG_H = int(round(700 * S)), int(round(960 * S))
 
 PARTS = {
-    "legs": (241, 678, 317, 240, 160, 215),
+    "legs": (241, 660, 317, 258, 160, 233),
     "torso": (232, 417, 329, 320, 169, 286),
+    "torsoWave": (186, 386, 375, 351, 215, 317),
     "headBase": (174, 74, 469, 417, 231, 375),
     "earLeft": (191, 34, 156, 155, 92, 95),
     "earRight": (495, 63, 159, 157, 62, 88),
@@ -22,7 +24,7 @@ PARTS = {
     "sleeveRight": (90, 368, 233, 196, 181, 131),
     "pawRight": (38, 306, 134, 141, 97, 103),
     "sleeveLeft": (483, 452, 162, 232, 48, 55),
-    "pawLeft": (546, 636, 103, 114, 55, 23),
+    "pawLeft": (537, 630, 103, 114, 64, 29),
     "sleeveRightDown": (162, 452, 162, 232, 107, 55),
     "pawRightDown": (158, 636, 103, 114, 41, 23),
     "armRightThink": (204, 405, 183, 211, 67, 94),
@@ -184,7 +186,7 @@ def render(emo, t_ms):
             postureY=2.5+4.8*cy, torsoDeg=-1.2-0.8*cy,
             headDeg=-6.2-1.4*math.sin(2*math.pi*(t_ms-90)/2400), headNodY=2.0+2.8*cy,
             earLDeg=-13.5-2.2*cy, earRDeg=13.5+2.2*cy,
-            armRDownDeg=-4.8-1.8*cy, pawRDownDeg=-5.5, armLDeg=4.8+1.8*cy, pawLDeg=5.5,
+            armRDownDeg=-4.8-1.8*cy, pawRDownDeg=-1.5, armLDeg=4.8+1.8*cy, pawLDeg=1.5,
             pupilX=1.4*math.sin(2*math.pi*t_ms/4800), pupilY=3.2+2.0*math.sin(2*math.pi*t_ms/2400),
             pupilScale=1.06, catch2=0.94, tear=0.92,
             upperLidL=0.22, upperLidR=0.22, upperLidLRot=-12, upperLidRRot=12,
@@ -227,7 +229,8 @@ def render(emo, t_ms):
     elif emo == "strict":
         v = PARTS["armRightStrict"]; rot_paste(ub, _C["armRightStrict"], (v[0],v[1]), (v[4],v[5]), p.get("armStrictDeg",0))
 
-    v = PARTS["torso"]; ub.alpha_composite(_C["torso"], (int(round(v[0]*S)), int(round(v[1]*S))))
+    torso_key = "torsoWave" if emo in ("neutral", "happy") else "torso"
+    v = PARTS[torso_key]; ub.alpha_composite(_C[torso_key], (int(round(v[0]*S)), int(round(v[1]*S))))
 
     hd = Image.new("RGBA", (RIG_W, RIG_H), (0,0,0,0))
     v = PARTS["earLeft"]; rot_paste(hd, _C["earLeft"], (v[0],v[1]), (v[4],v[5]), p.get("earLDeg",0))
@@ -324,8 +327,8 @@ for idx, col in enumerate(swatches):
 pal = pal_src.quantize(colors=256, method=Image.MEDIANCUT)
 qframes = [f.quantize(palette=pal, dither=Image.NONE) for f in raw_frames]
 qframes[0].save(
-    "/home/user/lexbear_all_5_animated.gif",
+    os.path.join(ROOT_DIR, "lexbear_all_5_animated.gif"),
     save_all=True, append_images=qframes[1:],
     duration=80, loop=0, optimize=True, disposal=1,
 )
-print(f"Saved /home/user/lexbear_all_5_animated.gif ({os.path.getsize('/home/user/lexbear_all_5_animated.gif')/1024:.1f} KB, 60 frames @ 12.5fps)")
+print(f"Saved {os.path.join(ROOT_DIR, 'lexbear_all_5_animated.gif')} ({os.path.getsize(os.path.join(ROOT_DIR, 'lexbear_all_5_animated.gif'))/1024:.1f} KB, 60 frames @ 12.5fps)")

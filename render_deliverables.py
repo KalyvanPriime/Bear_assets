@@ -4,14 +4,16 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-OUT_ASSETS = "/home/user/repo/mobile/assets/mascot"
-PR104_ASSETS = "/home/user/diag/orig_mascot"  # Actually PR#104 vs 6e7984d — let's read PR#104 from git show HEAD!
-REF_PATH = "/home/user/uploads/Мишка 2.jpg"
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT_ASSETS = os.path.join(ROOT_DIR, "assets", "mascot")
+PR104_ASSETS = os.path.join(ROOT_DIR, "diag", "orig_mascot")
+REF_PATH = os.path.join(ROOT_DIR, "uploads", "Мишка 2.jpg")
 RIG_W, RIG_H = 700, 960
 
 PARTS = {
-    "legs": (241, 678, 317, 240, 160, 215),
+    "legs": (241, 660, 317, 258, 160, 233),
     "torso": (232, 417, 329, 320, 169, 286),
+    "torsoWave": (186, 386, 375, 351, 215, 317),
     "headBase": (174, 74, 469, 417, 231, 375),
     "earLeft": (191, 34, 156, 155, 92, 95),
     "earRight": (495, 63, 159, 157, 62, 88),
@@ -27,7 +29,7 @@ PARTS = {
     "sleeveRight": (90, 368, 233, 196, 181, 131),
     "pawRight": (38, 306, 134, 141, 97, 103),
     "sleeveLeft": (483, 452, 162, 232, 48, 55),
-    "pawLeft": (546, 636, 103, 114, 55, 23),
+    "pawLeft": (537, 630, 103, 114, 64, 29),
     "sleeveRightDown": (162, 452, 162, 232, 107, 55),
     "pawRightDown": (158, 636, 103, 114, 41, 23),
     "armRightThink": (204, 405, 183, 211, 67, 94),
@@ -223,9 +225,9 @@ def render_pose(emo="neutral", p=None, bg=(247, 240, 224, 255), out_size=None, f
         x, y, w, h, px, py = PARTS["armRightStrict"]
         rotate_around(ub, load_part("armRightStrict"), (x, y), (px, py), arm_strict_deg)
 
-    # Torso
-    tx, ty, *_ = PARTS["torso"]
-    ub.alpha_composite(load_part("torso"), (tx, ty))
+    torso_key = "torsoWave" if emo in ("neutral", "happy") else "torso"
+    tx, ty, *_ = PARTS[torso_key]
+    ub.alpha_composite(load_part(torso_key), (tx, ty))
 
     # Head layer
     hd = Image.new("RGBA", (RIG_W, RIG_H), (0, 0, 0, 0))
@@ -357,7 +359,7 @@ EMO_STATIC = {
     ),
     "sad": dict(
         postureY=6.8, torsoDeg=-1.3, headDeg=-6.4, headNodY=3.8,
-        earLDeg=-14.0, earRDeg=14.0, armRDownDeg=-5.2, pawRDownDeg=-5.5, armLDeg=5.2, pawLDeg=5.5,
+        earLDeg=-14.0, earRDeg=14.0, armRDownDeg=-5.2, pawRDownDeg=-1.5, armLDeg=5.2, pawLDeg=1.5,
         pupilY=3.6, pupilScale=1.06, catch2=0.94, tear=0.92,
         upperLidL=0.22, upperLidR=0.22, upperLidLRot=-12, upperLidRRot=12,
         browLDx=3.6, browRDx=-3.6, browLDy=-4, browRDy=-4, browLDeg=-16, browRDeg=16,
@@ -402,7 +404,7 @@ print(f"Fidelity vs Мишка 2.jpg: aspect ref={aspect_ref:.4f} vs restored={a
 # =========================================================================
 def load_pr104_contact():
     # Use already-captured current_contact.png if available, crop neutral bear panel!
-    p = "/home/user/diag/current_contact.png"
+    p = os.path.join(ROOT_DIR, "diag", "current_contact.png")
     if os.path.exists(p):
         img = Image.open(p).convert("RGB")
         # 5 panels across width! Neutral is panel 0
@@ -508,8 +510,8 @@ for i, (ttl, sub, crop) in enumerate(zooms):
     im = crop.convert("RGB").resize((tw, th), Image.LANCZOS)
     sheet.paste(im, (cx + (cw4z - tw) // 2, r3_y + 68 + (box_h - th) // 2))
 
-sheet.save("/home/user/lexbear_comparison.png", optimize=True)
-print("Saved /home/user/lexbear_comparison.png")
+sheet.save(os.path.join(ROOT_DIR, "lexbear_comparison.png"), optimize=True)
+print(f"Saved {os.path.join(ROOT_DIR, 'lexbear_comparison.png')}")
 
 # =========================================================================
 # 4) Build smooth animated 5-emotion strip GIF (/home/user/lexbear_all_5_animated.gif)
@@ -594,7 +596,7 @@ def pose_at(emo, t_ms):
             headDeg=-6.2 - 1.4 * math.sin(2 * math.pi * (t_ms - 90) / 2400),
             headNodY=2.0 + 2.8 * cy,
             earLDeg=-13.5 - 2.2 * cy, earRDeg=13.5 + 2.2 * cy,
-            armRDownDeg=-4.8 - 1.8 * cy, pawRDownDeg=-5.5, armLDeg=4.8 + 1.8 * cy, pawLDeg=5.5,
+            armRDownDeg=-4.8 - 1.8 * cy, pawRDownDeg=-1.5, armLDeg=4.8 + 1.8 * cy, pawLDeg=1.5,
             pupilX=1.4 * math.sin(2 * math.pi * t_ms / 4800),
             pupilY=3.2 + 2.0 * math.sin(2 * math.pi * t_ms / 2400),
             pupilScale=1.06, catch2=0.94, tear=0.92,
@@ -641,7 +643,7 @@ for f_idx in range(48):  # 48 frames × 100ms = 4.8s seamless loop!
     frames.append(strip.convert("P", palette=Image.ADAPTIVE, colors=192))
 
 frames[0].save(
-    "/home/user/lexbear_all_5_animated.gif",
+    os.path.join(ROOT_DIR, "lexbear_all_5_animated.gif"),
     save_all=True,
     append_images=frames[1:],
     duration=100,
@@ -649,4 +651,4 @@ frames[0].save(
     optimize=True,
     disposal=2,
 )
-print(f"Saved /home/user/lexbear_all_5_animated.gif ({os.path.getsize('/home/user/lexbear_all_5_animated.gif')/1024:.1f} KB, 48 frames)")
+print(f"Saved {os.path.join(ROOT_DIR, 'lexbear_all_5_animated.gif')} ({os.path.getsize(os.path.join(ROOT_DIR, 'lexbear_all_5_animated.gif'))/1024:.1f} KB, 48 frames)")
